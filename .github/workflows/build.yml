@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/ipv4-network-monitor]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +24,29 @@ jobs:
           flutter-version: '3.24.5'
           channel: stable
           cache: true
+
+      - name: Generate unique app version
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_VERSION="$(sed -n 's/^version: //p' pubspec.yaml)"
+          if [[ ! "$BASE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(\+([0-9]+))?$ ]]; then
+            echo "รูปแบบ version ไม่ถูกต้อง: $BASE_VERSION" >&2
+            exit 1
+          fi
+
+          MAJOR="${BASH_REMATCH[1]}"
+          MINOR="${BASH_REMATCH[2]}"
+          BASE_PATCH="${BASH_REMATCH[3]}"
+          BASE_BUILD="${BASH_REMATCH[5]:-0}"
+
+          PATCH=$((10#$BASE_PATCH + GITHUB_RUN_NUMBER))
+          BUILD=$((10#$BASE_BUILD + GITHUB_RUN_NUMBER))
+          NEW_VERSION="${MAJOR}.${MINOR}.${PATCH}+${BUILD}"
+
+          sed -i "s/^version:.*/version: ${NEW_VERSION}/" pubspec.yaml
+          echo "Build version: ${NEW_VERSION}"
+          grep '^version:' pubspec.yaml
 
       - name: Create Android platform scaffolding if needed
         shell: bash
