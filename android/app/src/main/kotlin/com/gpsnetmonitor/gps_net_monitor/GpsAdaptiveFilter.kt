@@ -21,6 +21,8 @@ class GpsAdaptiveFilter {
 
     private var lastAccepted: GpsFix? = null
     private var pendingOutlier: GpsFix? = null
+    private var lastRawFixElapsedRealtimeNanos: Long? = null
+    private var awaitingReacquisition = false
     private var stationary = false
     private var stationaryEvidence = 0
     private var movingEvidence = 0
@@ -28,6 +30,8 @@ class GpsAdaptiveFilter {
     fun reset() {
         lastAccepted = null
         pendingOutlier = null
+        lastRawFixElapsedRealtimeNanos = null
+        awaitingReacquisition = false
         stationary = false
         stationaryEvidence = 0
         movingEvidence = 0
@@ -46,33 +50,51 @@ class GpsAdaptiveFilter {
             return Decision(false, "invalid_fix_time", stationary)
         }
 
+        val previousRawTime = lastRawFixElapsedRealtimeNanos
+        val rawElapsedNs = previousRawTime?.let {
+            fix.elapsedRealtimeNanos - it
+        }
+        if (rawElapsedNs != null && rawElapsedNs <= 0L) {
+            return Decision(false, "invalid_fix_time", stationary)
+        }
+        lastRawFixElapsedRealtimeNanos = fix.elapsedRealtimeNanos
+
         val previous = lastAccepted
         if (previous == null) {
             lastAccepted = fix
             pendingOutlier = null
+            awaitingReacquisition = false
             return Decision(true, "first_fix", stationary)
         }
 
-        val elapsedNs = fix.elapsedRealtimeNanos - previous.elapsedRealtimeNanos
-        if (elapsedNs <= 0L) return Decision(false, "invalid_fix_time", stationary)
+        val elapsedNs = rawElapsedNs
+            ?: return Decision(false, "invalid_fix_time", stationary)
         val elapsedSeconds = elapsedNs / 1_000_000_000.0
-        val distance = distanceMeters(previous, fix)
 
-        // After a long GNSS interruption, require two consistent fixes before
-        // replacing the old position anchor. The first candidate is not used.
-        if (elapsedSeconds > 120.0) {
-            return confirmCandidate(
+        // Reacquisition is based on the gap between consecutive raw GNSS fixes,
+        // not the age of the accepted anchor (which may be held while stationary).
+        if (elapsedNs > 120_000_000_000L) {
+            pendingOutlier = fix
+            awaitingReacquisition = true
+            return Decision(false, "reacquire_waiting_confirmation", stationary)
+        }
+        if (awaitingReacquisition) {
+            val decision = confirmCandidate(
                 fix,
                 "reacquire_waiting_confirmation",
                 "reacquired_after_gap"
             )
+            if (decision.accepted) awaitingReacquisition = false
+            return decision
         }
+
+        val distance = distanceMeters(previous, fix)
 
         val speed = fix.speedMetersPerSecond
         val speedAccuracy = fix.speedAccuracyMetersPerSecond
         val trustedSpeed = speed != null && speed.isFinite() && speed >= 0.0 &&
             speedAccuracy != null && speedAccuracy.isFinite() &&
-            speedAccuracy in 0.0..2.0
+            speedAccuracy in 0.0..0.75
 
         val stationaryDriftLimit = max(4.0, accuracy * 0.35)
         if (trustedSpeed) {
@@ -80,6 +102,11 @@ class GpsAdaptiveFilter {
                 stationaryEvidence++
                 movingEvidence = 0
             } else if (speed >= 1.8) {
+                movingEvidence++
+                stationaryEvidence = 0
+            } else if (speed >= 1.0) {
+                // Require several consecutive trusted samples for low-speed
+                // movement; do not switch state on one noisy speed reading.
                 movingEvidence++
                 stationaryEvidence = 0
             }
@@ -95,7 +122,7 @@ class GpsAdaptiveFilter {
             }
         }
         if (stationaryEvidence >= 2) stationary = true
-        if (movingEvidence >= 2) stationary = false
+        if (movingEvidence >= 3) stationary = false
 
         if (stationary && distance <= stationaryDriftLimit &&
             !(trustedSpeed && speed!! >= 1.8)

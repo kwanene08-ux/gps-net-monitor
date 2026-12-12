@@ -68,6 +68,31 @@ class GpsAdaptiveFilterTest {
         assertEquals("reacquired_after_gap", second.reason)
     }
 
+    @Test fun continuousRawFixesDoNotTriggerFalseReacquisitionWhenAnchorIsHeld() {
+        val filter = GpsAdaptiveFilter()
+        filter.evaluate(fix(0.0, 1, speed = 0.2, speedAccuracy = 0.2))
+        filter.evaluate(fix(0.5, 2, speed = 0.2, speedAccuracy = 0.2))
+        filter.evaluate(fix(1.0, 3, speed = 0.2, speedAccuracy = 0.2))
+
+        for (second in 4L..130L) {
+            filter.evaluate(fix(1.0, second, speed = 0.2, speedAccuracy = 0.2))
+        }
+
+        val firstMoving = filter.evaluate(
+            fix(6.0, 131, speed = 1.2, speedAccuracy = 0.3)
+        )
+        assertFalse(firstMoving.reason == "reacquire_waiting_confirmation")
+
+        var movingTransition = firstMoving
+        for (step in 1L..4L) {
+            movingTransition = filter.evaluate(
+                fix(6.0 + step * 1.2, 131 + step, speed = 1.2, speedAccuracy = 0.3)
+            )
+        }
+        assertTrue(movingTransition.accepted)
+        assertFalse(movingTransition.stationary)
+    }
+
     @Test fun rejectsDuplicateOrOutOfOrderFixTime() {
         val filter = GpsAdaptiveFilter()
         filter.evaluate(fix(0.0, 5))

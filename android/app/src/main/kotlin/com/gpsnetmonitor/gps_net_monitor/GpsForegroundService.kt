@@ -117,6 +117,7 @@ class GpsForegroundService : Service() {
     private var cn0Mean: Double? = null
     private var cn0Max: Double? = null
     private var strongSatellites: Int? = null
+    private var lastSatelliteStatusElapsed = 0L
 
     private var lastAcceptedLocation: Location? = null
     private var isStationary = false
@@ -286,6 +287,7 @@ class GpsForegroundService : Service() {
         cn0Mean = null
         cn0Max = null
         strongSatellites = null
+        lastSatelliteStatusElapsed = 0L
         isStationary = false
         lastNotificationElapsed = 0L
 
@@ -312,6 +314,8 @@ class GpsForegroundService : Service() {
                 "cn0MeanDbHz" to null,
                 "cn0MaxDbHz" to null,
                 "satellitesStrong" to null,
+                "satelliteStatusAgeSeconds" to null,
+                "satelliteStatusFresh" to false,
                 "latitude" to null,
                 "longitude" to null,
                 "accuracy" to null,
@@ -386,6 +390,7 @@ class GpsForegroundService : Service() {
                             cn0Mean = null
                             cn0Max = null
                             strongSatellites = null
+                            lastSatelliteStatusElapsed = 0L
                             val data = HashMap(snapshot())
                             data["gpsStatus"] = "GPS ปิดอยู่"
                             data["gpsAcceptedStatus"] = "GPS Provider ปิดอยู่"
@@ -403,6 +408,7 @@ class GpsForegroundService : Service() {
                             data["cn0MeanDbHz"] = null
                             data["cn0MaxDbHz"] = null
                             data["satellitesStrong"] = null
+                            applySatelliteFreshness(data, SystemClock.elapsedRealtime())
                             data["latitude"] = null
                             data["longitude"] = null
                             data["accuracy"] = null
@@ -528,6 +534,7 @@ class GpsForegroundService : Service() {
                     cn0Mean = if (count > 0) sum / count else null
                     cn0Max = if (count > 0) maxValue else null
                     strongSatellites = strong
+                    lastSatelliteStatusElapsed = SystemClock.elapsedRealtime()
                     publishSnapshot()
                 }
             }
@@ -558,6 +565,23 @@ class GpsForegroundService : Service() {
         }
     }
 
+    private fun applySatelliteFreshness(
+        data: MutableMap<String, Any?>,
+        nowElapsed: Long
+    ) {
+        val ageSeconds = if (lastSatelliteStatusElapsed > 0L) {
+            (nowElapsed - lastSatelliteStatusElapsed) / 1000.0
+        } else null
+        val fresh = ageSeconds != null && ageSeconds <= 10.0
+        data["satelliteStatusAgeSeconds"] = ageSeconds
+        data["satelliteStatusFresh"] = fresh
+        data["satellites"] = if (fresh) visibleSatellites else null
+        data["satellitesUsed"] = if (fresh) usedSatellites else null
+        data["cn0MeanDbHz"] = if (fresh) cn0Mean else null
+        data["cn0MaxDbHz"] = if (fresh) cn0Max else null
+        data["satellitesStrong"] = if (fresh) strongSatellites else null
+    }
+
     private fun updateStatus(status: String) {
         val data = HashMap(snapshot())
         data["gpsStatus"] = status
@@ -576,6 +600,7 @@ class GpsForegroundService : Service() {
         data["gpsPositionFresh"] = positionFresh
         data["ageSeconds"] = rawAge
         data["gpsFresh"] = rawFresh
+        applySatelliteFreshness(data, now)
         publish(data)
         updateNotificationIfNeeded()
     }
@@ -609,6 +634,7 @@ class GpsForegroundService : Service() {
         data["gpsPositionFresh"] = acceptedFresh
         data["ageSeconds"] = rawAge
         data["gpsFresh"] = rawFresh
+        applySatelliteFreshness(data, nowElapsed)
 
         data["gpsSourceStatus"] = "Native GPS_PROVIDER"
         data["gpsAcceptedStatus"] = if (location != null) {
@@ -635,18 +661,24 @@ class GpsForegroundService : Service() {
             } else {
                 null
             }
-        data["satellites"] = visibleSatellites
-        data["satellitesUsed"] = usedSatellites
-        data["cn0MeanDbHz"] = cn0Mean
-        data["cn0MaxDbHz"] = cn0Max
-        data["satellitesStrong"] = strongSatellites
-
         if (location != null) {
             data["latitude"] = location.latitude
             data["longitude"] = location.longitude
             data["accuracy"] = location.accuracy
-            data["speedKmh"] =
-                if (location.hasSpeed()) location.speed * 3.6 else null
+            val speedAccuracy = if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                location.hasSpeedAccuracy() &&
+                location.speedAccuracyMetersPerSecond.isFinite()
+            ) location.speedAccuracyMetersPerSecond else null
+            val trustedDisplaySpeed = location.hasSpeed() &&
+                location.speed.isFinite() && location.speed >= 0f &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                    (speedAccuracy != null && speedAccuracy in 0f..0.75f))
+            data["speedKmh"] = when {
+                isStationary -> 0.0
+                trustedDisplaySpeed -> location.speed * 3.6
+                else -> null
+            }
             data["fixTimestamp"] = location.time
             data["gpsFresh"] = acceptedFresh
         } else {
@@ -719,6 +751,7 @@ class GpsForegroundService : Service() {
         cn0Mean = null
         cn0Max = null
         strongSatellites = null
+        lastSatelliteStatusElapsed = 0L
 
         val data = HashMap(snapshot())
         data["gpsStatus"] = "หยุดติดตาม"
@@ -738,6 +771,8 @@ class GpsForegroundService : Service() {
         data["cn0MeanDbHz"] = null
         data["cn0MaxDbHz"] = null
         data["satellitesStrong"] = null
+        data["satelliteStatusAgeSeconds"] = null
+        data["satelliteStatusFresh"] = false
         data["latitude"] = null
         data["longitude"] = null
         data["accuracy"] = null
