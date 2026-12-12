@@ -453,8 +453,6 @@ Future<void> _runAgpsAction({required bool reset}) async {
     final gpsScore = accuracy == null ? 0 : accuracy <= 5 ? 50 : accuracy <= 15 ? 35 : accuracy <= 30 ? 15 : 0;
     final gpsFresh = (_data['gpsRawFresh'] as bool?) ?? (_data['gpsFresh'] == true);
     final gpsPositionFresh = (_data['gpsPositionFresh'] as bool?) ?? gpsFresh;
-    final rawAge = _data['gpsRawAgeSeconds'] ?? _data['ageSeconds'];
-    final gpsAge = rawAge is num ? rawAge.toDouble() : null;
     final rawPositionAge = _data['gpsPositionAgeSeconds'];
     final positionAge = rawPositionAge is num ? rawPositionAge.toDouble() : null;
     final accuracyText = accuracy == null ||
