@@ -186,6 +186,30 @@ jobs:
       - name: Build signed ARM64 APK
         run: flutter build apk --release --target-platform android-arm64
 
+      - name: Report APK size and SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          test -f "$APK_PATH"
+
+          SIZE_BYTES=$(stat -c%s "$APK_PATH")
+          SIZE_MB=$(awk "BEGIN { printf \"%.2f\", ${SIZE_BYTES}/1048576 }")
+          SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
+
+          echo "APK size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+          echo "APK SHA-256: ${SHA256}"
+
+          {
+            echo "### GPS Net Monitor APK"
+            echo "- Size: ${SIZE_BYTES} bytes (${SIZE_MB} MB)"
+            echo "- SHA-256: \`${SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "apk_size_bytes=${SIZE_BYTES}" >> "$GITHUB_ENV"
+          echo "apk_size_mb=${SIZE_MB}" >> "$GITHUB_ENV"
+          echo "apk_sha256=${SHA256}" >> "$GITHUB_ENV"
+
       - uses: actions/upload-artifact@v4
         with:
           name: gps-net-monitor-apk
@@ -199,11 +223,15 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d'+' -f1)
+          NOTES="Build จาก GitHub Actions พร้อมลายเซ็นถาวร
+
+ขนาด APK: ${apk_size_bytes} bytes (${apk_size_mb} MB)
+SHA-256: ${apk_sha256}"
           if ! gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release create "v${VERSION}" build/app/outputs/flutter-apk/app-release.apk \
               --target "$GITHUB_SHA" \
               --title "GPS Net Monitor v${VERSION}" \
-              --notes "Build จาก GitHub Actions พร้อมลายเซ็นถาวร"
+              --notes "${NOTES}"
           else
             echo "Release v${VERSION} มีอยู่แล้ว; ไม่เขียนทับ APK เดิม"
           fi
