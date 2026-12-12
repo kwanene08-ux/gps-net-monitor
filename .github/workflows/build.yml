@@ -179,6 +179,10 @@ jobs:
       - name: Test Dart
         run: flutter test
 
+      - name: Test Native GNSS filter
+        run: ./gradlew testDebugUnitTest --no-daemon
+        working-directory: android
+
       - name: Build signed ARM64 APK
         run: flutter build apk --release --target-platform android-arm64
 

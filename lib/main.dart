@@ -61,27 +61,40 @@ int _gpsEventVersion = 0;
     _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
 
-      final raw = _data['fixTimestamp'];
-      DateTime? fixTime;
-      if (raw is num) {
-        fixTime = DateTime.fromMillisecondsSinceEpoch(raw.toInt());
-      } else if (raw is String) {
-        fixTime = DateTime.tryParse(raw);
+      double? ageFromTimestamp(dynamic value) {
+        DateTime? timestamp;
+        if (value is num) {
+          timestamp = DateTime.fromMillisecondsSinceEpoch(value.toInt());
+        } else if (value is String) {
+          timestamp = DateTime.tryParse(value);
+        }
+        if (timestamp == null) return null;
+        return DateTime.now().difference(timestamp).inMilliseconds
+                .clamp(0, 86400000) /
+            1000.0;
       }
 
-      if (fixTime != null) {
-        final age = DateTime.now().difference(fixTime).inMilliseconds
-            .clamp(0, 86400000) / 1000.0;
-        final fresh = _running && age <= 3.0;
-        if (_data['ageSeconds'] != age || _data['gpsFresh'] != fresh) {
-          setState(() {
-            _data = {
-              ..._data,
-              'ageSeconds': age,
-              'gpsFresh': fresh,
-            };
-          });
-        }
+      final rawAge = ageFromTimestamp(_data['gpsRawFixTimestamp']);
+      final positionAge = ageFromTimestamp(_data['fixTimestamp']);
+      final rawFresh = _running && rawAge != null && rawAge <= 3.0;
+      final positionFresh =
+          _running && positionAge != null && positionAge <= 3.0;
+      if (_data['gpsRawAgeSeconds'] != rawAge ||
+          _data['gpsPositionAgeSeconds'] != positionAge ||
+          _data['gpsRawFresh'] != rawFresh ||
+          _data['gpsPositionFresh'] != positionFresh ||
+          _data['gpsFresh'] != rawFresh) {
+        setState(() {
+          _data = {
+            ..._data,
+            'gpsRawAgeSeconds': rawAge,
+            'gpsPositionAgeSeconds': positionAge,
+            'gpsRawFresh': rawFresh,
+            'gpsPositionFresh': positionFresh,
+            'ageSeconds': rawAge,
+            'gpsFresh': rawFresh,
+          };
+        });
       }
 
       final lastPoll = _lastNativePoll;
@@ -135,6 +148,11 @@ int _gpsEventVersion = 0;
       'speedKmh',
       'fixTimestamp',
       'gpsFresh',
+      'gpsRawFixTimestamp',
+      'gpsRawAgeSeconds',
+      'gpsRawFresh',
+      'gpsPositionAgeSeconds',
+      'gpsPositionFresh',
       'ageSeconds',
       'gpsServiceRunning',
     };
@@ -433,37 +451,45 @@ Future<void> _runAgpsAction({required bool reset}) async {
   @override Widget build(BuildContext context) {
     final accuracy = (_data['accuracy'] as num?)?.toDouble(); final dbm = _data['dbm'] as int?;
     final gpsScore = accuracy == null ? 0 : accuracy <= 5 ? 50 : accuracy <= 15 ? 35 : accuracy <= 30 ? 15 : 0;
-    final gpsFresh = _data['gpsFresh'] == true;
-    final rawAge = _data['ageSeconds'];
+    final gpsFresh = (_data['gpsRawFresh'] as bool?) ?? (_data['gpsFresh'] == true);
+    final gpsPositionFresh = (_data['gpsPositionFresh'] as bool?) ?? gpsFresh;
+    final rawAge = _data['gpsRawAgeSeconds'] ?? _data['ageSeconds'];
     final gpsAge = rawAge is num ? rawAge.toDouble() : null;
+    final rawPositionAge = _data['gpsPositionAgeSeconds'];
+    final positionAge = rawPositionAge is num ? rawPositionAge.toDouble() : null;
     final accuracyText = accuracy == null ||
             !accuracy.isFinite ||
             accuracy < 0
         ? 'N/A'
-        : gpsAge == null || gpsAge > 10
-            ? 'ข้อมูลเก่า · ±${accuracy.toStringAsFixed(1)} ม.'
+        : positionAge == null || positionAge > 10
+            ? 'อายุพิกัดเก่า · ±${accuracy.toStringAsFixed(1)} ม.'
             : accuracy > 10
                 ? 'คลาดเคลื่อน · ±${accuracy.toStringAsFixed(1)} ม.'
                 : '±${accuracy.toStringAsFixed(1)} ม.';
     final gpsColor = !gpsFresh
         ? Colors.grey
-        : gpsScore >= 35
-            ? Colors.green
-            : gpsScore >= 15
-                ? Colors.orange
-                : Colors.red;
+        : !gpsPositionFresh
+            ? Colors.orange
+            : gpsScore >= 35
+                ? Colors.green
+                : gpsScore >= 15
+                    ? Colors.orange
+                    : Colors.red;
     final gpsStatus = !gpsFresh
-        ? (_data['gpsStatus'] ?? 'รอ GPS').toString()
-        : gpsScore >= 35
-            ? 'GPS อยู่ในเกณฑ์ดี'
-            : gpsScore >= 15
-                ? 'GPS ควรเฝ้าระวัง'
-                : 'GPS ควรตรวจสอบ';
+        ? 'GNSS ขาดช่วง / รอข้อมูลดิบ'
+        : !gpsPositionFresh
+            ? 'GNSS สด · คงพิกัดที่ยืนยันล่าสุด'
+            : gpsScore >= 35
+                ? 'GPS อยู่ในเกณฑ์ดี'
+                : gpsScore >= 15
+                    ? 'GPS ควรเฝ้าระวัง'
+                    : 'GPS ควรตรวจสอบ';
 
     return Scaffold(appBar: AppBar(title: const Text('GPS Net Monitor'), actions:[IconButton(onPressed:()=>_settings('app'), icon:const Icon(Icons.settings))]), body: ListView(padding: const EdgeInsets.all(16), children:[
-      Card(color:gpsColor.withOpacity(.12), child: Padding(padding:const EdgeInsets.all(18), child:Row(children:[Icon(Icons.circle,color:gpsColor,size:20),const SizedBox(width:10),Expanded(child:Text(gpsStatus,style:Theme.of(context).textTheme.titleLarge)),Text(gpsFresh ? '$gpsScore / 50' : 'N/A',style:Theme.of(context).textTheme.titleLarge)]))),
+      Card(color:gpsColor.withOpacity(.12), child: Padding(padding:const EdgeInsets.all(18), child:Row(children:[Icon(Icons.circle,color:gpsColor,size:20),const SizedBox(width:10),Expanded(child:Text(gpsStatus,style:Theme.of(context).textTheme.titleLarge)),Text(gpsPositionFresh ? '$gpsScore / 50' : (gpsFresh ? 'Anchor' : 'N/A'),style:Theme.of(context).textTheme.titleLarge)]))),
       _card('🛰️ GPS', [ 'สถานะ GPS: ${_data['gpsStatus'] ?? 'รอข้อมูล GPS'}',
-        'อายุข้อมูล: ${_ageText()}',
+        'อายุข้อมูล Raw GNSS: ${_ageText()}',
+        'อายุพิกัดที่ผ่านตัวกรอง: ${_positionAgeText()}',
         'ดาวเทียม: ${_satelliteText()}',
         'C/N0 เฉลี่ย: ${_data['cn0MeanDbHz'] is num ? '${(_data['cn0MeanDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'}',
         'C/N0 สูงสุด: ${_data['cn0MaxDbHz'] is num ? '${(_data['cn0MaxDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'}',
@@ -527,7 +553,7 @@ Future<void> _runAgpsAction({required bool reset}) async {
   }
 
   String _ageText() {
-    final value = _data['ageSeconds'];
+    final value = _data['gpsRawAgeSeconds'] ?? _data['ageSeconds'];
     if (value is! num || !value.isFinite || value < 0) {
       return 'กำลังรอข้อมูล GPS';
     }
@@ -537,6 +563,16 @@ Future<void> _runAgpsAction({required bool reset}) async {
     if (age > 5) return '$seconds (ล่าช้า)';
     if (age > 3) return '$seconds (เริ่มล่าช้า)';
     return seconds;
+  }
+
+  String _positionAgeText() {
+    final value = _data['gpsPositionAgeSeconds'];
+    if (value is! num || !value.isFinite || value < 0) return 'ยังไม่มีพิกัดที่ยืนยัน';
+    final age = value.toDouble();
+    final text = '${age.toStringAsFixed(1)} วินาที';
+    if (age > 10) return '$text (พิกัดเก่า)';
+    if (age > 3) return '$text (ไม่มีพิกัดใหม่ผ่านตัวกรอง)';
+    return text;
   }
 
   String _elapsed(Duration d) { if(d.inSeconds<0)return '0 นาที'; if(d.inHours>0)return '${d.inHours} ชม. ${d.inMinutes%60} นาที'; return '${d.inMinutes} นาที'; }

@@ -108,6 +108,7 @@ class GpsForegroundService : Service() {
     private var lastNotificationElapsed = 0L
 
     private var rawAccuracy: Float? = null
+    private var rawFixTimestampMillis: Long? = null
     private var lastRejectReason = "ยังไม่มีข้อมูล"
     private var acquisitionSeconds = 0.0
 
@@ -277,6 +278,7 @@ class GpsForegroundService : Service() {
         acceptedCount = 0
         rejectedCount = 0
         rawAccuracy = null
+        rawFixTimestampMillis = null
         lastRejectReason = "ยังไม่มีข้อมูล"
         acquisitionSeconds = 0.0
         visibleSatellites = null
@@ -299,6 +301,11 @@ class GpsForegroundService : Service() {
                 "gpsAcquisitionSeconds" to 0.0,
                 "gpsTimeToFirstFixSeconds" to null,
                 "gpsRawAccuracy" to null,
+                "gpsRawFixTimestamp" to null,
+                "gpsRawAgeSeconds" to null,
+                "gpsRawFresh" to false,
+                "gpsPositionAgeSeconds" to null,
+                "gpsPositionFresh" to false,
                 "gpsLastRejectReason" to lastRejectReason,
                 "satellites" to null,
                 "satellitesUsed" to null,
@@ -371,6 +378,7 @@ class GpsForegroundService : Service() {
                             lastRecoveryElapsed = 0L
                             acquisitionSeconds = 0.0
                             rawAccuracy = null
+                            rawFixTimestampMillis = null
                             isStationary = false
                             lastRejectReason = "provider_disabled"
                             visibleSatellites = null
@@ -384,6 +392,11 @@ class GpsForegroundService : Service() {
                             data["gpsAcquisitionSeconds"] = 0.0
                             data["gpsTimeToFirstFixSeconds"] = null
                             data["gpsRawAccuracy"] = null
+                            data["gpsRawFixTimestamp"] = null
+                            data["gpsRawAgeSeconds"] = null
+                            data["gpsRawFresh"] = false
+                            data["gpsPositionAgeSeconds"] = null
+                            data["gpsPositionFresh"] = false
                             data["gpsLastRejectReason"] = lastRejectReason
                             data["satellites"] = null
                             data["satellitesUsed"] = null
@@ -443,13 +456,30 @@ class GpsForegroundService : Service() {
             return
         }
 
+        // A genuine, non-mock GPS_PROVIDER callback refreshes raw GNSS age,
+        // even when the position filter deliberately holds a stationary anchor.
         lastRawElapsed = now
-        rawAccuracy = if (location.hasAccuracy()) {
-            location.accuracy
-        } else {
-            null
-        }
-        val decision = filter.evaluate(location)
+        rawFixTimestampMillis = location.time
+        rawAccuracy = if (location.hasAccuracy()) location.accuracy else null
+        if (firstFixElapsed == 0L) firstFixElapsed = now
+
+        val speed = if (location.hasSpeed() && location.speed.isFinite() &&
+            location.speed >= 0f
+        ) location.speed.toDouble() else null
+        val speedAccuracy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            location.hasSpeedAccuracy() && location.speedAccuracyMetersPerSecond.isFinite()
+        ) location.speedAccuracyMetersPerSecond.toDouble() else null
+
+        val decision = filter.evaluate(
+            GpsAdaptiveFilter.GpsFix(
+                latitude = location.latitude,
+                longitude = location.longitude,
+                accuracyMeters = location.accuracy.toDouble(),
+                elapsedRealtimeNanos = location.elapsedRealtimeNanos,
+                speedMetersPerSecond = speed,
+                speedAccuracyMetersPerSecond = speedAccuracy
+            )
+        )
         isStationary = decision.stationary
 
         if (!decision.accepted) {
@@ -462,10 +492,6 @@ class GpsForegroundService : Service() {
         acceptedCount++
         lastAcceptedLocation = Location(location)
         lastAcceptedElapsed = now
-
-        if (firstFixElapsed == 0L) {
-            firstFixElapsed = now
-        }
 
         lastRejectReason = "ไม่มี"
         publishSnapshot()
@@ -537,10 +563,19 @@ class GpsForegroundService : Service() {
         data["gpsStatus"] = status
         data["gpsSourceStatus"] =
             if (running) "Native GPS กำลังทำงาน" else "หยุดบริการ"
+        val now = SystemClock.elapsedRealtime()
+        val rawAge = if (lastRawElapsed > 0L) (now - lastRawElapsed) / 1000.0 else null
+        val positionAge = if (lastAcceptedElapsed > 0L) (now - lastAcceptedElapsed) / 1000.0 else null
+        val rawFresh = running && rawAge != null && rawAge <= 3.0
+        val positionFresh = running && positionAge != null && positionAge <= 3.0
         data["gpsAcquisitionSeconds"] = acquisitionSeconds
-        data["gpsFresh"] = running &&
-            lastAcceptedElapsed > 0L &&
-            SystemClock.elapsedRealtime() - lastAcceptedElapsed <= 3_000L
+        data["gpsRawFixTimestamp"] = rawFixTimestampMillis
+        data["gpsRawAgeSeconds"] = rawAge
+        data["gpsRawFresh"] = rawFresh
+        data["gpsPositionAgeSeconds"] = positionAge
+        data["gpsPositionFresh"] = positionFresh
+        data["ageSeconds"] = rawAge
+        data["gpsFresh"] = rawFresh
         publish(data)
         updateNotificationIfNeeded()
     }
@@ -549,19 +584,31 @@ class GpsForegroundService : Service() {
         val data = HashMap(snapshot())
         val location = lastAcceptedLocation
         val nowElapsed = SystemClock.elapsedRealtime()
-        val acceptedFresh = location != null &&
-            lastAcceptedElapsed > 0L &&
-            nowElapsed - lastAcceptedElapsed <= 3_000L
+        val acceptedAge = if (lastAcceptedElapsed > 0L) {
+            (nowElapsed - lastAcceptedElapsed) / 1000.0
+        } else null
+        val rawAge = if (lastRawElapsed > 0L) {
+            (nowElapsed - lastRawElapsed) / 1000.0
+        } else null
+        val rawFresh = rawAge != null && rawAge <= 3.0
+        val acceptedFresh = location != null && acceptedAge != null && acceptedAge <= 3.0
 
         data["gpsStatus"] = when {
-            location == null -> "กำลังค้นหาดาวเทียม"
-            lastRawElapsed > 0L &&
-                nowElapsed - lastRawElapsed > 10_000L ->
-                "สัญญาณ GPS ขาดช่วง"
-            !acceptedFresh -> "รอพิกัดผ่านตัวกรอง"
+            rawAge == null || rawAge > 10.0 -> "สัญญาณ GNSS ขาดช่วง / กำลังค้นหา"
+            location == null -> "รับ GNSS ดิบแล้ว · รอพิกัดผ่านตัวกรอง"
+            !acceptedFresh && isStationary -> "GNSS สด · คงพิกัด Anchor ขณะจอดนิ่ง"
+            !acceptedFresh -> "GNSS สด · รอพิกัดใหม่ผ่านตัวกรอง"
             isStationary -> "GPS จับตำแหน่งขณะจอดนิ่ง"
             else -> "GPS กำลังติดตาม"
         }
+
+        data["gpsRawFixTimestamp"] = rawFixTimestampMillis
+        data["gpsRawAgeSeconds"] = rawAge
+        data["gpsRawFresh"] = rawFresh
+        data["gpsPositionAgeSeconds"] = acceptedAge
+        data["gpsPositionFresh"] = acceptedFresh
+        data["ageSeconds"] = rawAge
+        data["gpsFresh"] = rawFresh
 
         data["gpsSourceStatus"] = "Native GPS_PROVIDER"
         data["gpsAcceptedStatus"] = if (location != null) {
@@ -665,6 +712,7 @@ class GpsForegroundService : Service() {
         startedElapsed = 0L
         acquisitionSeconds = 0.0
         rawAccuracy = null
+        rawFixTimestampMillis = null
         isStationary = false
         visibleSatellites = null
         usedSatellites = null
@@ -679,6 +727,12 @@ class GpsForegroundService : Service() {
         data["gpsAcquisitionSeconds"] = null
         data["gpsTimeToFirstFixSeconds"] = null
         data["gpsRawAccuracy"] = null
+        data["gpsRawFixTimestamp"] = null
+        data["gpsRawAgeSeconds"] = null
+        data["gpsRawFresh"] = false
+        data["gpsPositionAgeSeconds"] = null
+        data["gpsPositionFresh"] = false
+        data["ageSeconds"] = null
         data["satellites"] = null
         data["satellitesUsed"] = null
         data["cn0MeanDbHz"] = null
