@@ -448,87 +448,430 @@ Future<void> _runAgpsAction({required bool reset}) async {
     _gpsSubscription?.cancel();
     super.dispose();
   }
-  @override Widget build(BuildContext context) {
-    final accuracy = (_data['accuracy'] as num?)?.toDouble(); final dbm = _data['dbm'] as int?;
-    final gpsScore = accuracy == null ? 0 : accuracy <= 5 ? 50 : accuracy <= 15 ? 35 : accuracy <= 30 ? 15 : 0;
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final rawAccuracy = _data['accuracy'];
+    final accuracy = rawAccuracy is num ? rawAccuracy.toDouble() : null;
+    final dbm = _data['dbm'] is num ? (_data['dbm'] as num).toInt() : null;
     final gpsFresh = (_data['gpsRawFresh'] as bool?) ?? (_data['gpsFresh'] == true);
     final gpsPositionFresh = (_data['gpsPositionFresh'] as bool?) ?? gpsFresh;
-    final rawPositionAge = _data['gpsPositionAgeSeconds'];
-    final positionAge = rawPositionAge is num ? rawPositionAge.toDouble() : null;
-    final accuracyText = accuracy == null ||
-            !accuracy.isFinite ||
-            accuracy < 0
-        ? 'N/A'
-        : positionAge == null || positionAge > 10
-            ? 'อายุพิกัดเก่า · ±${accuracy.toStringAsFixed(1)} ม.'
-            : accuracy > 10
-                ? 'คลาดเคลื่อน · ±${accuracy.toStringAsFixed(1)} ม.'
-                : '±${accuracy.toStringAsFixed(1)} ม.';
-    final gpsColor = !gpsFresh
-        ? Colors.grey
-        : !gpsPositionFresh
-            ? Colors.orange
-            : gpsScore >= 35
-                ? Colors.green
-                : gpsScore >= 15
-                    ? Colors.orange
-                    : Colors.red;
-    final gpsStatus = !gpsFresh
-        ? 'GNSS ขาดช่วง / รอข้อมูลดิบ'
-        : !gpsPositionFresh
-            ? 'GNSS สด · คงพิกัดที่ยืนยันล่าสุด'
-            : gpsScore >= 35
-                ? 'GPS อยู่ในเกณฑ์ดี'
-                : gpsScore >= 15
-                    ? 'GPS ควรเฝ้าระวัง'
-                    : 'GPS ควรตรวจสอบ';
 
-    return Scaffold(appBar: AppBar(title: const Text('GPS Net Monitor'), actions:[IconButton(onPressed:()=>_settings('app'), icon:const Icon(Icons.settings))]), body: ListView(padding: const EdgeInsets.all(16), children:[
-      Card(color:gpsColor.withOpacity(.12), child: Padding(padding:const EdgeInsets.all(18), child:Row(children:[Icon(Icons.circle,color:gpsColor,size:20),const SizedBox(width:10),Expanded(child:Text(gpsStatus,style:Theme.of(context).textTheme.titleLarge)),Text(gpsPositionFresh ? '$gpsScore / 50' : (gpsFresh ? 'Anchor' : 'N/A'),style:Theme.of(context).textTheme.titleLarge)]))),
-      _card('🛰️ GPS', [ 'สถานะ GPS: ${_data['gpsStatus'] ?? 'รอข้อมูล GPS'}',
-        'อายุข้อมูล Raw GNSS: ${_ageText()}',
-        'อายุพิกัดที่ผ่านตัวกรอง: ${_positionAgeText()}',
-        'ดาวเทียม: ${_satelliteText()}',
-        'C/N0 เฉลี่ย: ${_data['cn0MeanDbHz'] is num ? '${(_data['cn0MeanDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'}',
-        'C/N0 สูงสุด: ${_data['cn0MaxDbHz'] is num ? '${(_data['cn0MaxDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'}',
-        'ดาวเทียมสัญญาณดี (C/N0 ≥25): ${_data['satellitesStrong'] ?? 'N/A'}',
-        'Raw / ผ่าน / ปฏิเสธ: ${_data['gpsRawFixCount'] ?? 0} / ${_data['gpsAcceptedFixCount'] ?? 0} / ${_data['gpsRejectedFixCount'] ?? 0}',
-        'Accuracy ดิบล่าสุด: ${_data['gpsRawAccuracy'] is num ? '±${(_data['gpsRawAccuracy'] as num).toStringAsFixed(1)} ม.' : 'N/A'}',
-        'เวลา Fix แรก: ${_data['gpsTimeToFirstFixSeconds'] is num ? '${(_data['gpsTimeToFirstFixSeconds'] as num).toStringAsFixed(1)} วินาที' : _data['gpsAcquisitionSeconds'] is num ? 'กำลังค้นหา ${(_data['gpsAcquisitionSeconds'] as num).toStringAsFixed(1)} วินาที' : 'รอเริ่มติดตาม'}',
-        'เหตุผลที่ปฏิเสธล่าสุด: ${_data['gpsLastRejectReason'] ?? 'ยังไม่มีข้อมูล'}',
-        'Accuracy: $accuracyText', 'ความเร็ว: ${_data['speedKmh'] == null ? 'N/A' : '${(_data['speedKmh'] as num).toStringAsFixed(1)} กม./ชม.'}', 'Latitude: ${_data['latitude'] ?? 'N/A'}', 'Longitude: ${_data['longitude'] ?? 'N/A'}', 'Provider: ${_data['provider'] ?? 'GPS_PROVIDER (กำลังรอ GNSS)'}', 'สถานะรับ GPS: ${_data['gpsSourceStatus'] ?? 'กำลังรอเริ่มบริการ'}', 'สถานะผ่านตัวกรอง: ${_data['gpsAcceptedStatus'] ?? 'ยังไม่มีพิกัดผ่านตัวกรอง'}' ]),
-      _card('📶 สัญญาณมือถือ (ข้อมูลวิทยุ)', [
-        'อุปกรณ์: ${_data['device'] ?? 'กำลังอ่านข้อมูล…'}',
-        'ชนิดเครือข่าย: ${_data['networkType'] ?? _data['network'] ?? 'กำลังอ่านข้อมูล…'}',
-        'สัญญาณ: ${dbm == null ? (_data['phonePermissionGranted'] == false ? 'อนุญาตสิทธิ์โทรศัพท์ก่อน' : 'ยังอ่านค่าไม่ได้') : '$dbm dBm'}',
-        'ผู้ให้บริการ: ${(_data['carrier'] ?? '').toString().trim().isEmpty ? 'ยังอ่านค่าไม่ได้ (ตรวจ SIM/สิทธิ์โทรศัพท์)' : _data['carrier']}',
-        'สถานะเซลล์: ${_data['lteCellStatus'] ?? 'ยังไม่มีข้อมูล'}',
-        'CI: ${_radioValue('lteCi')}',
-        'eNB ID : CID: ${_radioValue('lteEnbId')} : ${_radioValue('lteCid')}',
-        'TAC: ${_radioValue('lteTac')}',
-        'PCI: ${_radioValue('ltePci')}',
-        'BW: ${_bandwidthText()}',
-        'EARFCN: ${_radioValue('lteEarfcn')}',
-        'RSSI: ${_radioValue('lteRssi', ' dBm')}',
-        'RSRP: ${_radioValue('lteRsrp', ' dBm')}',
-        'RSRQ: ${_radioValue('lteRsrq', ' dB')}',
-        'SNR: ${_radioValue('lteSnr', ' dB')}',
-        'TA: ${_radioValue('lteTa')}',
-      ]),
-      Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('สถานะบริการ: ${_running ? 'ทำงานเบื้องหลัง' : 'หยุดอยู่'}'),Text('เริ่มมา: ${_started == null ? 'ไม่ทราบ' : _elapsed(DateTime.now().difference(_started!))}'),const SizedBox(height:12),SizedBox(width:double.infinity,height:56,child:FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:_running?Colors.red:Colors.green),onPressed:(_serviceBusy)?null:_startStop,icon:(_serviceBusy)?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):Icon(_running?Icons.stop:Icons.play_arrow),label:Text((_serviceBusy)?'กำลังดำเนินการ…':_running?'⏹️ หยุดติดตาม':'▶️ เริ่มติดตาม')))]))),
-      Wrap(spacing:8,runSpacing:8,children:[
-        OutlinedButton.icon(onPressed:()=>_settings('location'),icon:const Icon(Icons.location_on),label:const Text('ตั้งค่า GPS')),
-        OutlinedButton.icon(onPressed:()=>_settings('app'),icon:const Icon(Icons.battery_saver),label:const Text('ตั้งค่าแอป')),
-        OutlinedButton.icon(onPressed:_checking?null:_checkUpdate,icon:const Icon(Icons.system_update),label:const Text('เช็คอัปเดต')),
-        FilledButton.icon(onPressed:_agpsBusy?null:()=>_runAgpsAction(reset:false),icon:const Icon(Icons.satellite_alt),label:const Text('อัปเดต A-GPS')),
-        OutlinedButton.icon(onPressed:_agpsBusy?null:()=>_runAgpsAction(reset:true),icon:const Icon(Icons.restart_alt),label:const Text('Reset A-GPS')),
-      ]),
-      Padding(padding:const EdgeInsets.symmetric(vertical:4),child:Text(_agpsStatus,style:const TextStyle(fontSize:12))),
-      Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(_updateText,style:const TextStyle(fontSize:12))),
-      Text('📋 ประวัติวันนี้',style:Theme.of(context).textTheme.titleMedium), if(_logs.isEmpty) const Text('ยังไม่มีเหตุการณ์ในเซสชันนี้'), ..._logs.map((s)=>ListTile(dense:true,leading:const Icon(Icons.history),title:Text(s))),
-    ]));
+    final accuracyValue = accuracy == null || !accuracy.isFinite || accuracy < 0
+        ? 'N/A'
+        : '±${accuracy.toStringAsFixed(1)} ม.';
+    final speedValue = _data['speedKmh'] is num
+        ? '${(_data['speedKmh'] as num).toStringAsFixed(1)} กม./ชม.'
+        : 'N/A';
+    final statusTitle = !_running
+        ? 'ยังไม่เริ่มติดตาม'
+        : !gpsFresh
+            ? 'กำลังค้นหาสัญญาณ GNSS'
+            : !gpsPositionFresh
+                ? 'รับสัญญาณแล้ว · คงพิกัดล่าสุด'
+                : accuracy != null && accuracy <= 10
+                    ? 'GPS อยู่ในเกณฑ์ดี'
+                    : 'กำลังติดตาม GPS';
+    final statusColor = !_running
+        ? scheme.outline
+        : !gpsFresh
+            ? Colors.orange.shade700
+            : !gpsPositionFresh
+                ? Colors.orange.shade700
+                : accuracy != null && accuracy <= 10
+                    ? Colors.green.shade700
+                    : scheme.primary;
+
+    final satelliteValue = _satelliteText();
+    final gpsStatusValue = (_data['gpsStatus'] ?? 'รอข้อมูล GPS').toString();
+    final rawFixCount = (_data['gpsRawFixCount'] ?? 0).toString();
+    final acceptedFixCount = (_data['gpsAcceptedFixCount'] ?? 0).toString();
+    final rejectedFixCount = (_data['gpsRejectedFixCount'] ?? 0).toString();
+
+    return Scaffold(
+      backgroundColor: const Color(0xFFF4F7F7),
+      appBar: AppBar(
+        titleSpacing: 18,
+        title: const Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('GPS Net Monitor', style: TextStyle(fontWeight: FontWeight.w700)),
+            Text('GNSS และเครือข่ายมือถือ', style: TextStyle(fontSize: 11, fontWeight: FontWeight.normal)),
+          ],
+        ),
+        backgroundColor: const Color(0xFFF4F7F7),
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
+        actions: [
+          IconButton(
+            tooltip: 'ตั้งค่าแอป',
+            onPressed: () => _settings('app'),
+            icon: const Icon(Icons.settings_outlined),
+          ),
+          const SizedBox(width: 6),
+        ],
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+          children: [
+            Card(
+              elevation: 0,
+              color: statusColor.withOpacity(0.09),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: statusColor.withOpacity(0.18)),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 46,
+                      height: 46,
+                      decoration: BoxDecoration(
+                        color: statusColor.withOpacity(0.13),
+                        borderRadius: BorderRadius.circular(15),
+                      ),
+                      child: Icon(Icons.satellite_alt_rounded, color: statusColor, size: 26),
+                    ),
+                    const SizedBox(width: 13),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('สถานะ GNSS', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12)),
+                          const SizedBox(height: 3),
+                          Text(statusTitle, style: TextStyle(color: statusColor, fontSize: 16, fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 3),
+                          Text(gpsStatusValue, maxLines: 2, overflow: TextOverflow.ellipsis,
+                            style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11)),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(_running ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                      color: statusColor, size: 19),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              elevation: 0,
+              color: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.my_location_rounded, color: scheme.primary, size: 20),
+                        const SizedBox(width: 8),
+                        const Text('ภาพรวมตำแหน่ง', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                        const Spacer(),
+                        Text('GPS_PROVIDER', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 10)),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(child: _metricTile('ความแม่นยำ', accuracyValue, Icons.gps_fixed_rounded)),
+                        const SizedBox(width: 10),
+                        Expanded(child: _metricTile('ดาวเทียม', satelliteValue, Icons.satellite_alt_rounded)),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(child: _metricTile('ความเร็ว', speedValue, Icons.speed_rounded)),
+                        const SizedBox(width: 10),
+                        Expanded(child: _metricTile('ข้อมูลดิบ', gpsFresh ? 'สด' : 'รอสัญญาณ', Icons.data_usage_rounded)),
+                      ],
+                    ),
+                    if (!gpsPositionFresh && gpsFresh) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF4E5),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          'ยังไม่มีพิกัดใหม่ผ่านตัวกรอง กำลังคงพิกัดที่ยืนยันล่าสุด',
+                          style: TextStyle(color: Colors.orange.shade900, fontSize: 11),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              elevation: 0,
+              color: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Icon(Icons.track_changes_rounded, color: scheme.primary, size: 20),
+                        const SizedBox(width: 8),
+                        const Text('ควบคุมการติดตาม', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _running
+                          ? 'บริการ Native GPS ทำงาน${_started == null ? '' : ' · เริ่มมา ${_elapsed(DateTime.now().difference(_started!))}'}'
+                          : 'เริ่มบริการเพื่อรับข้อมูล GNSS จากชิป GPS ของเครื่อง',
+                      style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _running ? scheme.error : scheme.primary,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+                        ),
+                        onPressed: _serviceBusy ? null : _startStop,
+                        icon: _serviceBusy
+                            ? const SizedBox(width: 18, height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                            : Icon(_running ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                        label: Text(
+                          _serviceBusy ? 'กำลังดำเนินการ…' : _running ? 'หยุดติดตาม GPS' : 'เริ่มติดตาม GPS',
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Card(
+              elevation: 0,
+              color: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('เครื่องมือ', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () => _settings('location'),
+                          icon: const Icon(Icons.location_on_outlined, size: 18),
+                          label: const Text('ตั้งค่า GPS'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _settings('app'),
+                          icon: const Icon(Icons.tune_rounded, size: 18),
+                          label: const Text('ตั้งค่าแอป'),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: _agpsBusy ? null : () => _runAgpsAction(reset: false),
+                          icon: _agpsBusy
+                              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                              : const Icon(Icons.satellite_alt_rounded, size: 18),
+                          label: const Text('อัปเดต A-GPS'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: _agpsBusy ? null : () => _runAgpsAction(reset: true),
+                          icon: const Icon(Icons.restart_alt_rounded, size: 18),
+                          label: const Text('Reset A-GPS'),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(_agpsStatus, style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11)),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            _detailSection(
+              title: 'รายละเอียด GNSS',
+              subtitle: 'คุณภาพสัญญาณและผลการกรองพิกัด',
+              icon: Icons.satellite_alt_rounded,
+              children: [
+                _infoRow('สถานะรับข้อมูล', (_data['gpsSourceStatus'] ?? 'กำลังรอเริ่มบริการ').toString()),
+                _infoRow('สถานะตัวกรอง', (_data['gpsAcceptedStatus'] ?? 'ยังไม่มีพิกัดผ่านตัวกรอง').toString()),
+                _infoRow('อายุ Raw GNSS', _ageText()),
+                _infoRow('อายุพิกัดที่ยืนยัน', _positionAgeText()),
+                _infoRow('ดาวเทียมที่ใช้', _satelliteText()),
+                _infoRow('C/N0 เฉลี่ย', _data['cn0MeanDbHz'] is num ? '${(_data['cn0MeanDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'),
+                _infoRow('C/N0 สูงสุด', _data['cn0MaxDbHz'] is num ? '${(_data['cn0MaxDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'),
+                _infoRow('ดาวเทียมสัญญาณดี', '${_data['satellitesStrong'] ?? 'N/A'} (C/N0 ≥25)'),
+                _infoRow('Raw / ผ่าน / ปฏิเสธ', '$rawFixCount / $acceptedFixCount / $rejectedFixCount'),
+                _infoRow('Accuracy ดิบ', _data['gpsRawAccuracy'] is num ? '±${(_data['gpsRawAccuracy'] as num).toStringAsFixed(1)} ม.' : 'N/A'),
+                _infoRow('เวลา Fix แรก', _data['gpsTimeToFirstFixSeconds'] is num
+                    ? '${(_data['gpsTimeToFirstFixSeconds'] as num).toStringAsFixed(1)} วินาที'
+                    : _data['gpsAcquisitionSeconds'] is num
+                        ? 'กำลังค้นหา ${(_data['gpsAcquisitionSeconds'] as num).toStringAsFixed(1)} วินาที'
+                        : 'รอเริ่มติดตาม'),
+                _infoRow('เหตุผลที่ปฏิเสธล่าสุด', (_data['gpsLastRejectReason'] ?? 'ยังไม่มีข้อมูล').toString()),
+                _infoRow('Latitude', (_data['latitude'] ?? 'N/A').toString()),
+                _infoRow('Longitude', (_data['longitude'] ?? 'N/A').toString()),
+                _infoRow('Provider', (_data['provider'] ?? 'GPS_PROVIDER').toString()),
+              ],
+            ),
+            const SizedBox(height: 10),
+            _detailSection(
+              title: 'เครือข่ายมือถือ',
+              subtitle: 'ข้อมูล Cell และระดับสัญญาณวิทยุ',
+              icon: Icons.signal_cellular_alt_rounded,
+              children: [
+                _infoRow('อุปกรณ์', (_data['device'] ?? 'กำลังอ่านข้อมูล…').toString()),
+                _infoRow('ชนิดเครือข่าย', (_data['networkType'] ?? _data['network'] ?? 'กำลังอ่านข้อมูล…').toString()),
+                _infoRow('สัญญาณมือถือ', dbm == null
+                    ? (_data['phonePermissionGranted'] == false ? 'อนุญาตสิทธิ์โทรศัพท์ก่อน' : 'ยังอ่านค่าไม่ได้')
+                    : '$dbm dBm'),
+                _infoRow('ผู้ให้บริการ', (_data['carrier'] ?? 'ยังอ่านค่าไม่ได้').toString()),
+                _infoRow('สถานะเซลล์', (_data['lteCellStatus'] ?? 'ยังไม่มีข้อมูล').toString()),
+                _infoRow('CI', _radioValue('lteCi')),
+                _infoRow('eNB ID : CID', '${_radioValue('lteEnbId')} : ${_radioValue('lteCid')}'),
+                _infoRow('TAC', _radioValue('lteTac')),
+                _infoRow('PCI', _radioValue('ltePci')),
+                _infoRow('Bandwidth', _bandwidthText()),
+                _infoRow('EARFCN', _radioValue('lteEarfcn')),
+                _infoRow('RSSI', _radioValue('lteRssi', ' dBm')),
+                _infoRow('RSRP', _radioValue('lteRsrp', ' dBm')),
+                _infoRow('RSRQ', _radioValue('lteRsrq', ' dB')),
+                _infoRow('SNR', _radioValue('lteSnr', ' dB')),
+                _infoRow('TA', _radioValue('lteTa')),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Card(
+              elevation: 0,
+              color: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+                leading: Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(color: scheme.primary.withOpacity(0.10), borderRadius: BorderRadius.circular(13)),
+                  child: Icon(Icons.system_update_alt_rounded, color: scheme.primary),
+                ),
+                title: const Text('อัปเดตแอป', style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(_updateText, maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+                trailing: TextButton(
+                  onPressed: _checking ? null : _checkUpdate,
+                  child: _checking
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Text('ตรวจสอบ'),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            _detailSection(
+              title: 'ประวัติการทำงาน',
+              subtitle: _logs.isEmpty ? 'ยังไม่มีเหตุการณ์ในเซสชันนี้' : '${_logs.length} เหตุการณ์ล่าสุด',
+              icon: Icons.history_rounded,
+              children: _logs.isEmpty
+                  ? [const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('ยังไม่มีเหตุการณ์ในเซสชันนี้'))]
+                  : _logs.take(10).map((entry) => _infoRow('เหตุการณ์', entry)).toList(),
+            ),
+          ],
+        ),
+      ),
+    );
   }
-  Widget _card(String title,List<String> lines)=>Card(child:Padding(padding:const EdgeInsets.all(16),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(title,style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),const Divider(),...lines.map((s)=>Padding(padding:const EdgeInsets.symmetric(vertical:3),child:Text(s)))])));
+
+  Widget _metricTile(String label, String value, IconData icon) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 82),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F5),
+        borderRadius: BorderRadius.circular(15),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 16, color: scheme.primary),
+              const SizedBox(width: 6),
+              Expanded(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11))),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(value, maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(String label, String value) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 124,
+            child: Text(label, style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(value, textAlign: TextAlign.end,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _detailSection({
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      elevation: 0,
+      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+        leading: Icon(icon, color: scheme.primary),
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+        subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant)),
+        children: children,
+      ),
+    );
+  }
+
   String _radioValue(String key, [String suffix = '']) {
     final value = _data[key];
     if (value is! num) return 'N/A';
