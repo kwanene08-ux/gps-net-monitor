@@ -15,31 +15,26 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.EventChannel
 
 class MainActivity : FlutterActivity() {
     companion object {
         private const val CHANNEL = "gps_net_monitor/native_status"
+        private const val GPS_CHANNEL = "gps_net_monitor/native_gps"
+        private const val GPS_EVENTS_CHANNEL = "gps_net_monitor/native_gps_events"
     }
 
-    private var gnssRegistered = false
-    private var satelliteStatusReceived = false
-    private var visibleSatelliteCount = 0
-    private var satellitesUsedInFix = 0
+    private var gpsEventSink: EventChannel.EventSink? = null
 
-    private val gnssCallback = object : GnssStatus.Callback() {
-        override fun onSatelliteStatusChanged(status: GnssStatus) {
-            var used = 0
-            for (index in 0 until status.satelliteCount) {
-                if (status.usedInFix(index)) used++
-            }
-            visibleSatelliteCount = status.satelliteCount
-            satellitesUsedInFix = used
-            satelliteStatusReceived = true
+    private val gpsEventListener: (Map<String, Any?>) -> Unit = { data ->
+        runOnUiThread {
+            gpsEventSink?.success(data)
         }
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -49,6 +44,61 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, GPS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "startGps" -> {
+                        val granted = ContextCompat.checkSelfPermission(
+                            this, Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+
+                        if (!granted) {
+                            result.error("NO_LOCATION_PERMISSION",
+                                "ต้องอนุญาตตำแหน่งแบบแม่นยำก่อน", null)
+                        } else {
+                            try {
+                                GpsForegroundService.start(this)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("GPS_START_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "stopGps" -> {
+                        try {
+                            GpsForegroundService.stop(this)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("GPS_STOP_FAILED", e.message, null)
+                        }
+                    }
+                    "getGpsStatus" -> {
+                        result.success(
+                            mapOf(
+                                "running" to GpsForegroundService.isRunning(),
+                                "data" to GpsForegroundService.snapshot()
+                            )
+                        )
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        EventChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            GPS_EVENTS_CHANNEL
+        ).setStreamHandler(object : EventChannel.StreamHandler {
+            override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                gpsEventSink = events
+                GpsForegroundService.addListener(gpsEventListener)
+            }
+
+            override fun onCancel(arguments: Any?) {
+                GpsForegroundService.removeListener(gpsEventListener)
+                gpsEventSink = null
+            }
+        })
     }
 
 
@@ -131,28 +181,12 @@ class MainActivity : FlutterActivity() {
             this, Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        if (fineLocationGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                if (!gnssRegistered) {
-                    val manager = getSystemService(LOCATION_SERVICE) as LocationManager
-                    gnssRegistered = manager.registerGnssStatusCallback(
-                        gnssCallback, Handler(Looper.getMainLooper())
-                    )
-                }
-            } catch (_: SecurityException) {
-                gnssRegistered = false
-            } catch (_: RuntimeException) {
-                gnssRegistered = false
-            }
-        }
-
-        result["satellites"] = if (satelliteStatusReceived) visibleSatelliteCount else null
-        result["satellitesUsed"] = if (satelliteStatusReceived) satellitesUsedInFix else null
+        result.putAll(GpsForegroundService.snapshot())
+        result["gpsServiceRunning"] = GpsForegroundService.isRunning()
         result["satelliteStatus"] = when {
             !fineLocationGranted -> "ต้องอนุญาตตำแหน่งแบบแม่นยำ"
-            !gnssRegistered -> "กำลังเปิดอ่าน GNSS"
-            !satelliteStatusReceived -> "กำลังค้นหาดาวเทียม…"
-            visibleSatelliteCount == 0 -> "ยังไม่พบดาวเทียม"
+            result["satellites"] == null -> "กำลังค้นหาดาวเทียม…"
+            (result["satellites"] as? Int ?: 0) == 0 -> "ยังไม่พบดาวเทียม"
             else -> "รับข้อมูลดาวเทียมแล้ว"
         }
 
@@ -281,14 +315,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        if (gnssRegistered && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            try {
-                (getSystemService(LOCATION_SERVICE) as LocationManager)
-                    .unregisterGnssStatusCallback(gnssCallback)
-            } catch (_: RuntimeException) {
-            }
-        }
-        gnssRegistered = false
+        GpsForegroundService.removeListener(gpsEventListener)
+        gpsEventSink = null
         super.onDestroy()
     }
 }

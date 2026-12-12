@@ -3,39 +3,22 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
-import 'foreground_service.dart';
-import 'gps_freshness.dart';
 
-import 'notification_service.dart';
 
-const githubRepo = 'kwanene08-ux/gps-net-monitor'; // เปลี่ยนเป็น owner/repo ของคุณ
+const githubRepo = 'kwanene08-ux/gps-net-monitor';
+const MethodChannel _nativeGps = MethodChannel('gps_net_monitor/native_gps');
+const EventChannel _nativeGpsEvents =
+    EventChannel('gps_net_monitor/native_gps_events');
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  await NotificationService.init();
-  FlutterForegroundTask.initCommunicationPort();
-  FlutterForegroundTask.init(
-    androidNotificationOptions: AndroidNotificationOptions(
-      channelId: 'gps_monitor_service', channelName: 'GPS Net Monitor',
-      channelDescription: 'ติดตาม GPS และเครือข่ายขณะทำงาน',
-      channelImportance: NotificationChannelImportance.LOW,
-      priority: NotificationPriority.LOW, onlyAlertOnce: true,
-      playSound: false, enableVibration: false,
-    ),
-    iosNotificationOptions: const IOSNotificationOptions(),
-    foregroundTaskOptions: ForegroundTaskOptions(
-      eventAction: ForegroundTaskEventAction.repeat(5000),
-      autoRunOnBoot: false, allowWakeLock: true,
-    ),
-  );
-  runApp(const WithForegroundTask(child: GPSNetMonitorApp()));
+  runApp(const GPSNetMonitorApp());
 }
 
 class GPSNetMonitorApp extends StatelessWidget {
@@ -60,43 +43,64 @@ class _DashboardState extends State<Dashboard> {
   bool _agpsBusy = false;
   String _agpsStatus = 'ยังไม่ได้สั่งอัปเดต A-GPS';
   bool _serviceBusy = false;
+  StreamSubscription<dynamic>? _gpsSubscription;
+int _gpsEventVersion = 0;
 
   @override
   void initState() {
     super.initState();
-    FlutterForegroundTask.addTaskDataCallback(_onReceiveTaskData);
+    _gpsSubscription = _nativeGpsEvents.receiveBroadcastStream().listen(
+      _onNativeGpsEvent,
+      onError: (Object error) {
+        debugPrint('Native GPS event error: $error');
+      },
+    );
     _restore();
     unawaited(_refreshNativeStatus());
+
     _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
-      final rawFixTime = _data['fixTimestamp'];
-      final fixTime = rawFixTime is String ? DateTime.tryParse(rawFixTime) : null;
-      if (fixTime != null) {
-        final age = GpsFreshness.ageSeconds(fixTime, DateTime.now())!;
-        final fresh = GpsFreshness.isFresh(age);
-        final rawAccuracy = _data['accuracy'];
-        final accuracy = rawAccuracy is num ? rawAccuracy.toDouble() : null;
-        final gpsStatus = GpsFreshness.status(
-          ageSeconds: age,
-          accuracy: accuracy,
-        );
 
-        if (_data['ageSeconds'] != age ||
-            _data['gpsFresh'] != fresh ||
-            _data['gpsStatus'] != gpsStatus) {
+      final raw = _data['fixTimestamp'];
+      DateTime? fixTime;
+      if (raw is num) {
+        fixTime = DateTime.fromMillisecondsSinceEpoch(raw.toInt());
+      } else if (raw is String) {
+        fixTime = DateTime.tryParse(raw);
+      }
+
+      if (fixTime != null) {
+        final age = DateTime.now().difference(fixTime).inMilliseconds
+            .clamp(0, 86400000) / 1000.0;
+        final fresh = _running && age <= 3.0;
+        if (_data['ageSeconds'] != age || _data['gpsFresh'] != fresh) {
           setState(() {
             _data = {
               ..._data,
               'ageSeconds': age,
               'gpsFresh': fresh,
-              'gpsStatus': gpsStatus,
             };
           });
         }
       }
+
       final lastPoll = _lastNativePoll;
-      if (lastPoll == null || DateTime.now().difference(lastPoll) >= const Duration(seconds: 10)) {
+      if (lastPoll == null ||
+          DateTime.now().difference(lastPoll) >= const Duration(seconds: 10)) {
         unawaited(_refreshNativeStatus());
+      }
+    });
+  }
+
+  void _onNativeGpsEvent(dynamic event) {
+    if (event is! Map || !mounted) return;
+    _gpsEventVersion++;
+
+    final data = Map<String, dynamic>.from(event);
+    setState(() {
+      _data = {..._data, ...data};
+      if (data['gpsServiceRunning'] is bool) {
+        _running = data['gpsServiceRunning'] as bool;
       }
     });
   }
@@ -105,11 +109,56 @@ class _DashboardState extends State<Dashboard> {
     if (_nativeBusy) return;
     _nativeBusy = true;
     _lastNativePoll = DateTime.now();
+    final eventVersion = _gpsEventVersion;
+
+    const gpsKeys = <String>{
+      'gpsStatus',
+      'gpsSourceStatus',
+      'gpsAcceptedStatus',
+      'provider',
+      'gpsRawFixCount',
+      'gpsAcceptedFixCount',
+      'gpsRejectedFixCount',
+      'gpsAcquisitionSeconds',
+      'gpsRawAccuracy',
+      'gpsLastRejectReason',
+      'gpsTimeToFirstFixSeconds',
+      'satellites',
+      'satellitesUsed',
+      'satelliteStatus',
+      'cn0MeanDbHz',
+      'cn0MaxDbHz',
+      'satellitesStrong',
+      'latitude',
+      'longitude',
+      'accuracy',
+      'speedKmh',
+      'fixTimestamp',
+      'gpsFresh',
+      'ageSeconds',
+      'gpsServiceRunning',
+    };
+
     try {
-      final status = await const MethodChannel('gps_net_monitor/native_status')
-          .invokeMapMethod<String, dynamic>('getNativeStatus');
+      final status = await const MethodChannel(
+        'gps_net_monitor/native_status',
+      ).invokeMapMethod<String, dynamic>('getNativeStatus');
+
       if (!mounted || status == null) return;
-      setState(() => _data = {..._data, ...status});
+
+      final nonGpsStatus = Map<String, dynamic>.fromEntries(
+        status.entries.where((entry) => !gpsKeys.contains(entry.key)),
+      );
+
+      setState(() {
+        _data = {..._data, ...nonGpsStatus};
+
+        // Do not let an older poll override a newer GPS event.
+        if (eventVersion == _gpsEventVersion &&
+            status['gpsServiceRunning'] is bool) {
+          _running = status['gpsServiceRunning'] as bool;
+        }
+      });
     } catch (e) {
       debugPrint('อ่านสถานะ Android ไม่สำเร็จ: $e');
     } finally {
@@ -117,60 +166,47 @@ class _DashboardState extends State<Dashboard> {
     }
   }
 
-  void _onReceiveTaskData(Object d) {
-    if (d is! Map) return;
-
-    if (d['event'] == 'service_destroyed') {
-      if (mounted) setState(() => _running = false);
-      return;
-    }
-
-    if (d['event'] == 'gps_jump_rejected') {
-      unawaited(
-        NotificationService.alert(
-          'ตรวจพบ GPS กระโดด',
-          'ระบบพักตำแหน่งผิดปกติและกำลังรอยืนยัน GPS 2 จุด',
-        ).catchError((Object error) {
-          debugPrint('GPS alert failed: $error');
-        }),
-      );
-      return;
-    }
-
-    if (mounted) {
-      setState(() => _data = {..._data, ...Map<String, dynamic>.from(d)});
-    }
-  }
   Future<void> _restore() async {
+    final eventVersion = _gpsEventVersion;
     try {
-      final running = await FlutterForegroundTask.isRunningService;
-      if (!mounted) return;
-      setState(() => _running = running);
+      final status = await _nativeGps.invokeMapMethod<String, dynamic>(
+        'getGpsStatus',
+      );
+      if (!mounted || status == null) return;
+
+      final data = status['data'];
+      setState(() {
+        // Keep a newer EventChannel snapshot if one arrived during restore.
+        if (eventVersion != _gpsEventVersion) return;
+
+        _running = status['running'] == true;
+        if (data is Map) {
+          _data = {..._data, ...Map<String, dynamic>.from(data)};
+        }
+      });
     } catch (e) {
-      debugPrint('กู้คืนสถานะบริการไม่สำเร็จ: $e');
-      _snack('อ่านสถานะบริการไม่สำเร็จ กรุณาลองเปิดแอปใหม่');
+      debugPrint('กู้คืนสถานะ Native GPS ไม่สำเร็จ: $e');
+      _snack('อ่านสถานะ GPS ไม่สำเร็จ กรุณาลองเปิดแอปใหม่');
     }
   }
+
   void _log(String s) { final now = DateTime.now(); _logs.insert(0, '${now.hour.toString().padLeft(2,'0')}:${now.minute.toString().padLeft(2,'0')} $s'); if (_logs.length > 30) _logs.removeLast(); }
   Future<void> _startStop() async {
     if (_serviceBusy) return;
     setState(() => _serviceBusy = true);
     try {
-      final serviceRunning = await FlutterForegroundTask.isRunningService;
-      if (_running || serviceRunning) {
-        await FlutterForegroundTask.stopService();
+      if (_running) {
+        await _nativeGps.invokeMethod<bool>('stopGps');
         if (!mounted) return;
-        setState(() {
-          _running = false;
-        });
-        _log('หยุดติดตาม');
-        _snack('หยุดบริการติดตามแล้ว');
+        setState(() => _running = false);
+        _log('หยุด Native GPS');
+        _snack('หยุดบริการ GPS แล้ว');
         return;
       }
 
       final loc = await Permission.locationWhenInUse.request();
       if (!loc.isGranted) {
-        _snack('ต้องอนุญาตตำแหน่งก่อน');
+        _snack('ต้องอนุญาตตำแหน่งแบบแม่นยำก่อน');
         return;
       }
 
@@ -181,34 +217,19 @@ class _DashboardState extends State<Dashboard> {
         }
       }
 
-      final result = await FlutterForegroundTask.startService(
-        serviceId: 7001,
-        notificationTitle: '🟢 GPS Net Monitor — กำลังทำงาน',
-        notificationText: 'กำลังเริ่มอ่าน GPS…',
-        notificationButtons: [const NotificationButton(id: 'stop', text: 'หยุด')],
-        callback: startCallback,
-      );
-
-      if (result is ServiceRequestSuccess) {
-        if (!mounted) return;
-        setState(() {
-          _running = true;
-          _started = DateTime.now();
-        });
-        _log('เริ่มติดตาม');
-        _snack('เริ่มบริการติดตามแล้ว');
-      } else {
-        _snack('เริ่มบริการไม่สำเร็จ: $result');
-      }
+      await _nativeGps.invokeMethod<bool>('startGps');
+      if (!mounted) return;
+      setState(() {
+        _running = true;
+        _started = DateTime.now();
+      });
+      _log('เริ่ม Native GPS');
+      _snack('เริ่มบริการ Native GPS แล้ว');
+      unawaited(_restore());
     } catch (e) {
-      debugPrint('Start/stop service failed: $e');
-      _snack('สั่งเริ่มหรือหยุดบริการไม่สำเร็จ: $e');
-      try {
-        final running = await FlutterForegroundTask.isRunningService;
-        if (mounted) setState(() => _running = running);
-      } catch (_) {
-        // Keep last-known state if Android cannot report service status.
-      }
+      debugPrint('Native GPS start/stop failed: $e');
+      _snack('สั่ง Native GPS ไม่สำเร็จ: $e');
+      unawaited(_restore());
     } finally {
       if (mounted) setState(() => _serviceBusy = false);
     }
@@ -406,7 +427,7 @@ Future<void> _runAgpsAction({required bool reset}) async {
   @override
   void dispose() {
     _refreshTimer?.cancel();
-    FlutterForegroundTask.removeTaskDataCallback(_onReceiveTaskData);
+    _gpsSubscription?.cancel();
     super.dispose();
   }
   @override Widget build(BuildContext context) {
@@ -443,7 +464,15 @@ Future<void> _runAgpsAction({required bool reset}) async {
       Card(color:gpsColor.withOpacity(.12), child: Padding(padding:const EdgeInsets.all(18), child:Row(children:[Icon(Icons.circle,color:gpsColor,size:20),const SizedBox(width:10),Expanded(child:Text(gpsStatus,style:Theme.of(context).textTheme.titleLarge)),Text(gpsFresh ? '$gpsScore / 50' : 'N/A',style:Theme.of(context).textTheme.titleLarge)]))),
       _card('🛰️ GPS', [ 'สถานะ GPS: ${_data['gpsStatus'] ?? 'รอข้อมูล GPS'}',
         'อายุข้อมูล: ${_ageText()}',
-        'ดาวเทียม: ${_satelliteText()}', 'Accuracy: $accuracyText', 'ความเร็ว: ${_data['speedKmh'] == null ? 'N/A' : '${(_data['speedKmh'] as num).toStringAsFixed(1)} กม./ชม.'}', 'Latitude: ${_data['latitude'] ?? 'N/A'}', 'Longitude: ${_data['longitude'] ?? 'N/A'}', 'Provider: ${_data['provider'] ?? 'GPS_PROVIDER (กำลังรอ GNSS)'}', 'สถานะรับ GPS: ${_data['gpsSourceStatus'] ?? 'กำลังรอเริ่มบริการ'}', 'สถานะผ่านตัวกรอง: ${_data['gpsAcceptedStatus'] ?? 'ยังไม่มีพิกัดผ่านตัวกรอง'}' ]),
+        'ดาวเทียม: ${_satelliteText()}',
+        'C/N0 เฉลี่ย: ${_data['cn0MeanDbHz'] is num ? '${(_data['cn0MeanDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'}',
+        'C/N0 สูงสุด: ${_data['cn0MaxDbHz'] is num ? '${(_data['cn0MaxDbHz'] as num).toStringAsFixed(1)} dB-Hz' : 'N/A'}',
+        'ดาวเทียมสัญญาณดี (C/N0 ≥25): ${_data['satellitesStrong'] ?? 'N/A'}',
+        'Raw / ผ่าน / ปฏิเสธ: ${_data['gpsRawFixCount'] ?? 0} / ${_data['gpsAcceptedFixCount'] ?? 0} / ${_data['gpsRejectedFixCount'] ?? 0}',
+        'Accuracy ดิบล่าสุด: ${_data['gpsRawAccuracy'] is num ? '±${(_data['gpsRawAccuracy'] as num).toStringAsFixed(1)} ม.' : 'N/A'}',
+        'เวลา Fix แรก: ${_data['gpsTimeToFirstFixSeconds'] is num ? '${(_data['gpsTimeToFirstFixSeconds'] as num).toStringAsFixed(1)} วินาที' : _data['gpsAcquisitionSeconds'] is num ? 'กำลังค้นหา ${(_data['gpsAcquisitionSeconds'] as num).toStringAsFixed(1)} วินาที' : 'รอเริ่มติดตาม'}',
+        'เหตุผลที่ปฏิเสธล่าสุด: ${_data['gpsLastRejectReason'] ?? 'ยังไม่มีข้อมูล'}',
+        'Accuracy: $accuracyText', 'ความเร็ว: ${_data['speedKmh'] == null ? 'N/A' : '${(_data['speedKmh'] as num).toStringAsFixed(1)} กม./ชม.'}', 'Latitude: ${_data['latitude'] ?? 'N/A'}', 'Longitude: ${_data['longitude'] ?? 'N/A'}', 'Provider: ${_data['provider'] ?? 'GPS_PROVIDER (กำลังรอ GNSS)'}', 'สถานะรับ GPS: ${_data['gpsSourceStatus'] ?? 'กำลังรอเริ่มบริการ'}', 'สถานะผ่านตัวกรอง: ${_data['gpsAcceptedStatus'] ?? 'ยังไม่มีพิกัดผ่านตัวกรอง'}' ]),
       _card('📶 สัญญาณมือถือ (ข้อมูลวิทยุ)', [
         'อุปกรณ์: ${_data['device'] ?? 'กำลังอ่านข้อมูล…'}',
         'ชนิดเครือข่าย: ${_data['networkType'] ?? _data['network'] ?? 'กำลังอ่านข้อมูล…'}',
