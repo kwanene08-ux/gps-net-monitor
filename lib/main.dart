@@ -61,42 +61,6 @@ int _gpsEventVersion = 0;
     _refreshTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
 
-      double? ageFromTimestamp(dynamic value) {
-        DateTime? timestamp;
-        if (value is num) {
-          timestamp = DateTime.fromMillisecondsSinceEpoch(value.toInt());
-        } else if (value is String) {
-          timestamp = DateTime.tryParse(value);
-        }
-        if (timestamp == null) return null;
-        return DateTime.now().difference(timestamp).inMilliseconds
-                .clamp(0, 86400000) /
-            1000.0;
-      }
-
-      final rawAge = ageFromTimestamp(_data['gpsRawFixTimestamp']);
-      final positionAge = ageFromTimestamp(_data['fixTimestamp']);
-      final rawFresh = _running && rawAge != null && rawAge <= 3.0;
-      final positionFresh =
-          _running && positionAge != null && positionAge <= 3.0;
-      if (_data['gpsRawAgeSeconds'] != rawAge ||
-          _data['gpsPositionAgeSeconds'] != positionAge ||
-          _data['gpsRawFresh'] != rawFresh ||
-          _data['gpsPositionFresh'] != positionFresh ||
-          _data['gpsFresh'] != rawFresh) {
-        setState(() {
-          _data = {
-            ..._data,
-            'gpsRawAgeSeconds': rawAge,
-            'gpsPositionAgeSeconds': positionAge,
-            'gpsRawFresh': rawFresh,
-            'gpsPositionFresh': positionFresh,
-            'ageSeconds': rawAge,
-            'gpsFresh': rawFresh,
-          };
-        });
-      }
-
       final lastPoll = _lastNativePoll;
       if (lastPoll == null ||
           DateTime.now().difference(lastPoll) >= const Duration(seconds: 10)) {

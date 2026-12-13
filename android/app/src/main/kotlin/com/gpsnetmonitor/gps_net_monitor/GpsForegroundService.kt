@@ -104,6 +104,8 @@ class GpsForegroundService : Service() {
     private var firstFixElapsed = 0L
     private var lastRawElapsed = 0L
     private var lastAcceptedElapsed = 0L
+    private var lastRawMeasurementElapsedNanos = 0L
+    private var lastAcceptedMeasurementElapsedNanos = 0L
     private var lastRecoveryElapsed = 0L
     private var lastNotificationElapsed = 0L
 
@@ -161,6 +163,14 @@ class GpsForegroundService : Service() {
             }
 
             handler.postDelayed(this, 5000L)
+        }
+    }
+
+    private val freshnessTicker = object : Runnable {
+        override fun run() {
+            if (!running) return
+            publishSnapshot()
+            handler.postDelayed(this, 1000L)
         }
     }
 
@@ -271,6 +281,8 @@ class GpsForegroundService : Service() {
         firstFixElapsed = 0L
         lastRawElapsed = 0L
         lastAcceptedElapsed = 0L
+        lastRawMeasurementElapsedNanos = 0L
+        lastAcceptedMeasurementElapsedNanos = 0L
         lastRecoveryElapsed = 0L
 
         filter.reset()
@@ -327,6 +339,8 @@ class GpsForegroundService : Service() {
 
         registerGnssCallback()
         requestGpsUpdates()
+        handler.removeCallbacks(freshnessTicker)
+        handler.postDelayed(freshnessTicker, 1000L)
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, 5000L)
     }
@@ -377,6 +391,8 @@ class GpsForegroundService : Service() {
                             lastAcceptedLocation = null
                             lastAcceptedElapsed = 0L
                             lastRawElapsed = 0L
+                            lastRawMeasurementElapsedNanos = 0L
+                            lastAcceptedMeasurementElapsedNanos = 0L
                             startedElapsed = SystemClock.elapsedRealtime()
                             firstFixElapsed = 0L
                             lastRecoveryElapsed = 0L
@@ -462,9 +478,24 @@ class GpsForegroundService : Service() {
             return
         }
 
-        // A genuine, non-mock GPS_PROVIDER callback refreshes raw GNSS age,
-        // even when the position filter deliberately holds a stationary anchor.
+        // Validate the real GNSS measurement clock.
+        val measurementElapsedNanos = location.elapsedRealtimeNanos
+        val measurementNowNanos = SystemClock.elapsedRealtimeNanos()
+
+        if (measurementElapsedNanos <= 0L ||
+            measurementElapsedNanos > measurementNowNanos ||
+            (lastRawMeasurementElapsedNanos > 0L &&
+                measurementElapsedNanos <= lastRawMeasurementElapsedNanos)
+        ) {
+            rejectedCount++
+            lastRejectReason = "invalid_gnss_measurement_time"
+            publishSnapshot()
+            return
+        }
+
+        // Keep callback time for the existing recovery watchdog.
         lastRawElapsed = now
+        lastRawMeasurementElapsedNanos = measurementElapsedNanos
         rawFixTimestampMillis = location.time
         rawAccuracy = if (location.hasAccuracy()) location.accuracy else null
         if (firstFixElapsed == 0L) firstFixElapsed = now
@@ -498,6 +529,7 @@ class GpsForegroundService : Service() {
         acceptedCount++
         lastAcceptedLocation = Location(location)
         lastAcceptedElapsed = now
+        lastAcceptedMeasurementElapsedNanos = measurementElapsedNanos
 
         lastRejectReason = "ไม่มี"
         publishSnapshot()
@@ -588,8 +620,19 @@ class GpsForegroundService : Service() {
         data["gpsSourceStatus"] =
             if (running) "Native GPS กำลังทำงาน" else "หยุดบริการ"
         val now = SystemClock.elapsedRealtime()
-        val rawAge = if (lastRawElapsed > 0L) (now - lastRawElapsed) / 1000.0 else null
-        val positionAge = if (lastAcceptedElapsed > 0L) (now - lastAcceptedElapsed) / 1000.0 else null
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        val rawAge = if (
+            lastRawMeasurementElapsedNanos > 0L &&
+            nowNanos >= lastRawMeasurementElapsedNanos
+        ) {
+            (nowNanos - lastRawMeasurementElapsedNanos) / 1_000_000_000.0
+        } else null
+        val positionAge = if (
+            lastAcceptedMeasurementElapsedNanos > 0L &&
+            nowNanos >= lastAcceptedMeasurementElapsedNanos
+        ) {
+            (nowNanos - lastAcceptedMeasurementElapsedNanos) / 1_000_000_000.0
+        } else null
         val rawFresh = running && rawAge != null && rawAge <= 3.0
         val positionFresh = running && positionAge != null && positionAge <= 3.0
         data["gpsAcquisitionSeconds"] = acquisitionSeconds
@@ -609,14 +652,24 @@ class GpsForegroundService : Service() {
         val data = HashMap(snapshot())
         val location = lastAcceptedLocation
         val nowElapsed = SystemClock.elapsedRealtime()
-        val acceptedAge = if (lastAcceptedElapsed > 0L) {
-            (nowElapsed - lastAcceptedElapsed) / 1000.0
+        val nowElapsedNanos = SystemClock.elapsedRealtimeNanos()
+        val acceptedAge = if (
+            lastAcceptedMeasurementElapsedNanos > 0L &&
+            nowElapsedNanos >= lastAcceptedMeasurementElapsedNanos
+        ) {
+            (nowElapsedNanos - lastAcceptedMeasurementElapsedNanos) /
+                1_000_000_000.0
         } else null
-        val rawAge = if (lastRawElapsed > 0L) {
-            (nowElapsed - lastRawElapsed) / 1000.0
+        val rawAge = if (
+            lastRawMeasurementElapsedNanos > 0L &&
+            nowElapsedNanos >= lastRawMeasurementElapsedNanos
+        ) {
+            (nowElapsedNanos - lastRawMeasurementElapsedNanos) /
+                1_000_000_000.0
         } else null
-        val rawFresh = rawAge != null && rawAge <= 3.0
-        val acceptedFresh = location != null && acceptedAge != null && acceptedAge <= 3.0
+        val rawFresh = running && rawAge != null && rawAge in 0.0..3.0
+        val acceptedFresh = running && location != null &&
+            acceptedAge != null && acceptedAge in 0.0..3.0
 
         data["gpsStatus"] = when {
             rawAge == null || rawAge > 10.0 -> "สัญญาณ GNSS ขาดช่วง / กำลังค้นหา"
@@ -680,9 +733,6 @@ class GpsForegroundService : Service() {
                 else -> null
             }
             data["fixTimestamp"] = location.time
-            data["gpsFresh"] = acceptedFresh
-        } else {
-            data["gpsFresh"] = false
         }
 
         publish(data)
@@ -722,6 +772,7 @@ class GpsForegroundService : Service() {
         running = false
         gpsUpdatesRegistered = false
 
+        handler.removeCallbacks(freshnessTicker)
         handler.removeCallbacks(watchdog)
 
         try {
@@ -741,6 +792,8 @@ class GpsForegroundService : Service() {
         lastAcceptedElapsed = 0L
         firstFixElapsed = 0L
         lastRawElapsed = 0L
+        lastRawMeasurementElapsedNanos = 0L
+        lastAcceptedMeasurementElapsedNanos = 0L
         startedElapsed = 0L
         acquisitionSeconds = 0.0
         rawAccuracy = null
