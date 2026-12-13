@@ -223,10 +223,11 @@ jobs:
         run: |
           set -euo pipefail
           VERSION=$(grep '^version:' pubspec.yaml | sed 's/version: //' | cut -d'+' -f1)
-          NOTES="Build จาก GitHub Actions พร้อมลายเซ็นถาวร
-
-ขนาด APK: ${apk_size_bytes} bytes (${apk_size_mb} MB)
-SHA-256: ${apk_sha256}"
+          NOTES=$(printf '%s\\n' \\
+            "Build จาก GitHub Actions พร้อมลายเซ็นถาวร" \\
+            "" \\
+            "ขนาด APK: ${apk_size_bytes} bytes (${apk_size_mb} MB)" \\
+            "SHA-256: ${apk_sha256}")
           if ! gh release view "v${VERSION}" >/dev/null 2>&1; then
             gh release create "v${VERSION}" build/app/outputs/flutter-apk/app-release.apk \
               --target "$GITHUB_SHA" \
